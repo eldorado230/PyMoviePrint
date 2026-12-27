@@ -53,8 +53,9 @@ def test_simultaneous_migration_only_creates_one_complete_file(tmp_path):
     assert not list(tmp_path.glob('.settings-*'))
 
 
-def test_explorer_launch_preserves_a_single_literal_path(tmp_path):
-    path = tmp_path / 'Sample; café & 01.MP4'
+@pytest.mark.parametrize("extension", ["MP4", "M4V", "ts"])
+def test_explorer_launch_preserves_a_single_literal_path(tmp_path, extension):
+    path = tmp_path / f'Sample; café & 01.{extension}'
     path.touch()
     assert preview_arguments([]) is None
     assert preview_arguments(['--preview', str(path)]) == path

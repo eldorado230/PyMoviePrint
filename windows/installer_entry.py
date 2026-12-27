@@ -11,7 +11,7 @@ import tempfile
 
 
 SETTINGS_NAME = 'movieprint_gui_settings.json'
-VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mov', '.mkv', '.flv', '.wmv'}
+VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mov', '.mkv', '.flv', '.wmv', '.m4v', '.ts'}
 
 
 def migrate_settings(source, destination):
@@ -57,7 +57,7 @@ def preview_arguments(arguments):
     if path is not None and (
         not path.is_absolute() or path.suffix.lower() not in VIDEO_EXTENSIONS or not path.is_file()
     ):
-        raise ValueError('Select an existing MP4, AVI, MOV, MKV, FLV, or WMV video.')
+        raise ValueError('Select an existing MP4, AVI, MOV, MKV, FLV, WMV, M4V, or TS video.')
     return path
 
 

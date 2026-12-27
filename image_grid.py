@@ -4,6 +4,7 @@ import os
 import math
 import shutil
 import tempfile
+import time
 import platform
 from dataclasses import dataclass, field
 from typing import List, Tuple, Optional, Dict, Union, Any
@@ -221,8 +222,21 @@ def _save_image_optimized(img: Image.Image, path: str, quality: int, logger: log
                                          dir=os.path.dirname(os.path.abspath(path)))
         os.close(fd)
         img.save(temporary, **save_kwargs)
+        # Retry only the final atomic swap. Keep the original intact throughout.
+        for delay in (0.15, 0.35, 0.75):
+            try:
+                os.replace(temporary, path)
+                return True
+            except PermissionError:
+                time.sleep(delay)
         os.replace(temporary, path)
         return True
+    except PermissionError as error:
+        logger.error("Access denied saving %s: %s", path, error)
+        raise PermissionError(
+            f"Access denied saving {path}. Close any app using the file, "
+            "check folder permissions or choose another output location."
+        ) from error
     except Exception as e:
         logger.error(f"Failed to save image to {path}: {e}")
         return False
@@ -381,7 +395,8 @@ def _create_fixed_column_grid(image_paths: List[Union[str, Dict[str, Any]]], con
                 img = img.convert("RGBA")
                 
                 # 2. Resize / Fit
-                aspect = _aspect_value(meta.get("aspect_ratio", config.thumbnail_aspect_ratio))
+                # A chosen grid crop takes precedence over the video's native display ratio.
+                aspect = _aspect_value(config.thumbnail_aspect_ratio) or _aspect_value(meta.get("aspect_ratio"))
                 if config.fit_to_output_params or aspect:
                     # Smart crop to fill cell exactly
                     target_size = (cell_w, cell_h)
@@ -657,9 +672,12 @@ def create_image_grid(**kwargs):
     logger = kwargs.get("logger", logging.getLogger("image_grid"))
     image_source_data = kwargs.get("image_source_data", [])
 
-    if grid_conf.layout_mode == "grid":
-        return _create_fixed_column_grid(image_source_data, grid_conf, logger)
-    elif grid_conf.layout_mode == "timeline":
-        return _create_timeline_grid(image_source_data, grid_conf, logger)
-    
+    try:
+        if grid_conf.layout_mode == "grid":
+            return _create_fixed_column_grid(image_source_data, grid_conf, logger)
+        elif grid_conf.layout_mode == "timeline":
+            return _create_timeline_grid(image_source_data, grid_conf, logger)
+    except PermissionError:
+        if kwargs.get("raise_access_errors"):
+            raise
     return False, []

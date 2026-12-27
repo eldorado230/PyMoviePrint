@@ -18,14 +18,14 @@ def check_real_workflows(app, clip, tmp_path, monkeypatch):
     monkeypatch.setattr(gui.messagebox, 'askyesno', lambda *a, **k: True)
     monkeypatch.setattr(app, 'report_callback_exception', lambda *a: errors.append(a))
 
-    def wait_job():
+    def wait_job(expect_error=False):
         deadline = time.monotonic() + 40
         while app.is_busy and time.monotonic() < deadline:
             app.update()
             time.sleep(0.02)
         assert not app.is_busy, app.status_lbl.cget('text')
         assert not errors, errors
-        assert not [m for m in messages if m[0] == 'showerror'], messages
+        assert sum(m[0] == 'showerror' for m in messages) == int(expect_error), messages
 
     app._set_single_source_paths([str(clip)])
     app.num_rows_var.set(1)
@@ -228,7 +228,7 @@ def check_real_workflows(app, clip, tmp_path, monkeypatch):
     assert 'skipped' in app.status_lbl.cget('text')
 
     # A movie library commonly stores one video and fanart.jpg per folder.
-    library = tmp_path / 'library'
+    library = tmp_path / 'Movies [tmdb-123]'
     first_folder, second_folder = library / 'Movie One', library / 'Movie Two'
     first_folder.mkdir(parents=True)
     second_folder.mkdir()
@@ -281,7 +281,7 @@ def check_real_workflows(app, clip, tmp_path, monkeypatch):
     assert shared_fanart.read_bytes() == b'keep this output'
     app.overwrite_mode_var.set('overwrite')
     app.generate_movieprint_action()
-    assert not app.is_busy
+    wait_job(expect_error=True)
     assert messages[-1][0] == 'showerror'
     assert '{movie}' in messages[-1][2]
     assert shared_fanart.read_bytes() == b'keep this output'
@@ -294,12 +294,58 @@ def check_real_workflows(app, clip, tmp_path, monkeypatch):
     app.input_tabs.set('Single Source')
     app._on_tab_change()
 
+    # Overlapping TV inputs must scan once and never reuse a fixed movie name.
+    series = tmp_path / 'Series [tvdb-456]'
+    episodes = []
+    for season, episode in [(1, 1), (1, 2), (2, 1)]:
+        path = series / f'Season {season:02}' / f'S{season:02}E{episode:02} [HD].mp4'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(clip, path)
+        episodes.append(path)
+    app.input_tabs.set('Batch Queue')
+    app.clear_batch_list()
+    app._add_batch_paths([str(series), str(episodes[0].parent), str(episodes[0])])
+    app.recursive_scan_var.set(True)
+    app.output_dir_var.set('')
+    app.output_naming_mode_var.set('suffix')
+    app.output_filename_suffix_var.set('-thumb')
+    app.frame_format_var.set('jpg')
+    app.overwrite_mode_var.set('skip')
+    from unittest.mock import patch
+    import threading
+    maker = gui.DependencyManager.movieprint_maker_module
+    discover = maker.discover_video_files
+    scans = []
+
+    def track_scan(*args, **kwargs):
+        scans.append(threading.get_ident())
+        return discover(*args, **kwargs)
+
+    with patch.object(maker, 'discover_video_files', side_effect=track_scan):
+        app.generate_movieprint_action()
+        wait_job()
+        assert '3 movieprint(s) created' in app.status_lbl.cget('text')
+        for path in episodes:
+            with Image.open(path.with_name(path.stem + '-thumb.jpg')) as image:
+                image.verify()
+        app.generate_movieprint_action()
+        wait_job()
+        assert '0 created, 3 skipped' in app.status_lbl.cget('text')
+        assert len(scans) == 2 and threading.get_ident() not in scans
+    app.clear_batch_list()
+    app.input_tabs.set('Single Source')
+    app.recursive_scan_var.set(False)
+    app.output_dir_var.set(str(output))
+    app.frame_format_var.set('png')
+    app.overwrite_mode_var.set('overwrite')
+    app.output_naming_mode_var.set('custom')
+
     # Multi-file collision check, safe batch, mixed failure, empty input.
     second = tmp_path / 'second.mp4'
     shutil.copy2(clip, second)
     app._set_single_source_paths([str(clip), str(second)])
     app.generate_movieprint_action()
-    assert not app.is_busy
+    wait_job(expect_error=True)
     assert messages[-1][0] == 'showerror'
     messages.clear()
     app.include_individual_frames_var.set(False)

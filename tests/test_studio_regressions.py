@@ -248,3 +248,73 @@ def test_stopped_scrub_does_not_publish():
     with patch.object(vp, 'VideoExtractor', return_value=extractor):
         handler._scrub_worker(stop)
     assert handler.app.queue.empty()
+
+
+@pytest.mark.parametrize("blocked", [2, 4])
+def test_artwork_replacement_retries_and_preserves_original(tmp_path, monkeypatch, blocked):
+    source = tmp_path / "frame.png"
+    Image.new("RGB", (80, 60), "blue").save(source)
+    target = tmp_path / "fanart.jpg"
+    target.write_bytes(b"original")
+    replace = os.replace
+    attempts = []
+
+    def locked(temp, path):
+        assert target.read_bytes() == b"original"
+        attempts.append(temp)
+        if len(attempts) <= blocked:
+            raise PermissionError("file in use")
+        replace(temp, path)
+
+    monkeypatch.setattr(os, "replace", locked)
+    monkeypatch.setattr(image_grid.time, "sleep", Mock())
+    settings = sm.ProjectSettings(show_header=False)
+    settings.columns = settings.rows = 1
+    ok, _, detail = maker._generate_movieprint(
+        [dict(frame_path=str(source))], settings, str(target), LOG)
+    assert len(attempts) == min(blocked + 1, 4)
+    assert len(set(attempts)) == 1
+    assert set(tmp_path.iterdir()) == {source, target}
+    if blocked == 4:
+        assert not ok and str(target) in detail and "Access denied" in detail
+        assert target.read_bytes() == b"original"
+    else:
+        assert ok
+        with Image.open(target) as result:
+            result.verify()
+
+
+def test_numeric_edits_keep_valid_settings_on_close(tmp_path, monkeypatch):
+    root = gui.ctk.CTk()
+    root.withdraw()
+    root.report_callback_exception = Mock()
+    destination = tmp_path / "settings.json"
+    monkeypatch.setattr(gui, "SETTINGS_FILE", str(destination))
+    try:
+        padding = gui.tk.IntVar(root, 50)
+        crop = gui.tk.DoubleVar(root, 1.5)
+        field = gui._numeric_entry(root, padding)
+        decimal = gui._numeric_entry(root, crop)
+        field.delete(0, "end")
+        assert field.get() == "" and padding.get() == 50
+        field.insert(0, "20")
+        assert padding.get() == 20
+        padding.set(32)
+        assert field.get() == "32"
+        field.delete(0, "end")
+        decimal.delete(0, "end")
+        decimal.insert(0, ".")
+        assert crop.get() == 1.5
+        decimal.insert("end", "25")
+        assert crop.get() == 0.25
+        app = NS(scrubbing_handler=NS(_worker_thread=None), player_window=None,
+                 settings_map={"padding_var": "padding", "crop_top_var": "crop_top"},
+                 padding_var=padding, crop_top_var=crop, _current_source_paths=lambda: [],
+                 preview_temp_dir=None, _cleanup_garbage_dirs=Mock(), destroy=Mock())
+        gui.MoviePrintApp._finish_closing_when_idle(app)
+        app.destroy.assert_called_once()
+        saved = gui.json.loads(destination.read_text())
+        assert saved["padding"] == 32 and saved["crop_top"] == 0.25
+        root.report_callback_exception.assert_not_called()
+    finally:
+        root.destroy()

@@ -1,6 +1,7 @@
 import tkinter as tk
 import tkinter.font as tkfont
 import logging
+import math
 from logging.handlers import RotatingFileHandler
 from tkinter import ttk, filedialog, messagebox, colorchooser, simpledialog
 import os
@@ -793,6 +794,41 @@ class CTkCollapsibleFrame(ctk.CTkFrame):
     def get_content_frame(self): return self.sub_frame
 
 # --- MAIN APPLICATION ---
+def _numeric_entry(parent, textvariable, **kwargs):
+    """Keep unfinished text out of the typed setting used by export and shutdown."""
+    draft = tk.StringVar(master=parent, value=textvariable.get())
+    entry = ctk.CTkEntry(parent, textvariable=draft, **kwargs)
+    integer = isinstance(textvariable, tk.IntVar)
+    updating = False
+
+    def edit(*_):
+        nonlocal updating
+        try:
+            value = (int if integer else float)(draft.get())
+            if not math.isfinite(value) or value < 0:
+                return
+        except (ValueError, OverflowError):
+            return
+        if value != textvariable.get():
+            updating = True
+            try:
+                textvariable.set(value)
+            finally:
+                updating = False
+
+    def refresh(*_):
+        if not updating:
+            draft.set(textvariable.get())
+
+    draft.trace_add("write", edit)
+    trace = textvariable.trace_add("write", refresh)
+    entry.bind("<FocusOut>", refresh)
+    entry.bind("<Return>", refresh)
+    entry.bind("<Escape>", refresh)
+    entry.bind("<Destroy>", lambda _: textvariable.trace_remove("write", trace))
+    return entry
+
+
 class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
     def __init__(self):
         super().__init__()
@@ -1295,12 +1331,12 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
         res_frame.pack(fill="x", pady=5)
         
         ctk.CTkLabel(res_frame, text="Width:").pack(side="left", padx=(0,5))
-        w_entry = ctk.CTkEntry(res_frame, textvariable=self.output_width_var, width=70)
+        w_entry = _numeric_entry(res_frame, textvariable=self.output_width_var, width=70)
         w_entry.pack(side="left", padx=(0,15))
         w_entry.bind("<Return>", lambda e: self.quick_refresh_layout())
 
         ctk.CTkLabel(res_frame, text="Height:").pack(side="left", padx=(0,5))
-        h_entry = ctk.CTkEntry(res_frame, textvariable=self.output_height_var, width=70)
+        h_entry = _numeric_entry(res_frame, textvariable=self.output_height_var, width=70)
         h_entry.pack(side="left")
         h_entry.bind("<Return>", lambda e: self.quick_refresh_layout())
 
@@ -1323,6 +1359,8 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
                                                           selected_color=Theme.ACCENT_GREEN, selected_hover_color=Theme.ACCENT_GREEN_HOVER,
                                                           command=self._on_extraction_mode_change)
         self.extraction_mode_seg.pack(fill="x", pady=(0, 5))
+        ctk.CTkCheckBox(parent, text="Avoid blank frames", variable=self.avoid_blank_frames_var,
+                        fg_color=Theme.ACCENT_GREEN, hover_color=Theme.ACCENT_GREEN_HOVER).pack(anchor="w", pady=4)
         
         ctk.CTkLabel(parent, text="Layout Mode:").pack(anchor="w", pady=(5, 0))
         self.layout_mode_seg = ctk.CTkSegmentedButton(parent, values=["grid", "timeline"], variable=self.layout_mode_var,
@@ -1333,14 +1371,14 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self.shot_threshold_frame = ctk.CTkFrame(parent, fg_color="transparent")
         self.shot_threshold_frame.pack(fill="x", pady=5)
         ctk.CTkLabel(self.shot_threshold_frame, text="Shot Threshold:").pack(side="left")
-        ctk.CTkEntry(self.shot_threshold_frame, textvariable=self.shot_threshold_var, width=60).pack(side="left", padx=5)
+        _numeric_entry(self.shot_threshold_frame, textvariable=self.shot_threshold_var, width=60).pack(side="left", padx=5)
         
         self.row_height_frame = ctk.CTkFrame(parent, fg_color="transparent")
         self.row_height_frame.pack(fill="x", pady=5)
         ctk.CTkLabel(self.row_height_frame, text="Target Row Height:").pack(side="left")
-        ctk.CTkEntry(self.row_height_frame, textvariable=self.target_row_height_var, width=60).pack(side="left", padx=5)
+        _numeric_entry(self.row_height_frame, textvariable=self.target_row_height_var, width=60).pack(side="left", padx=5)
         ctk.CTkLabel(parent, text='Timeline minutes/row (0 = automatic):').pack(anchor='w', pady=(6, 0))
-        timeline_entry = ctk.CTkEntry(parent, textvariable=self.timeline_minutes_per_row_var)
+        timeline_entry = _numeric_entry(parent, textvariable=self.timeline_minutes_per_row_var)
         timeline_entry.pack(fill='x', pady=3)
         timeline_entry.bind('<Return>', self.quick_refresh_layout)
         
@@ -1453,7 +1491,7 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
             ("B", self.crop_bottom_var), ("L", self.crop_left_var),
         ):
             ctk.CTkLabel(crop_frame, text=label).pack(side="left", padx=(3, 1))
-            entry = ctk.CTkEntry(crop_frame, textvariable=variable, width=48)
+            entry = _numeric_entry(crop_frame, textvariable=variable, width=48)
             entry.pack(side="left", padx=(0, 3))
             entry.bind("<Return>", lambda _event: self.quick_refresh_layout())
         ctk.CTkButton(parent, text='Preview / draw crop…', command=self.crop_preview_action,
@@ -1463,12 +1501,12 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
         ctk.CTkSlider(parent, from_=0, to=100, variable=self.rounded_corners_var, progress_color=Theme.ACCENT_GREEN, command=self.quick_refresh_layout).pack(fill="x", pady=5)
         
         ctk.CTkLabel(parent, text="Padding:").pack(anchor="w", pady=(10, 0))
-        pad_entry = ctk.CTkEntry(parent, textvariable=self.padding_var)
+        pad_entry = _numeric_entry(parent, textvariable=self.padding_var)
         pad_entry.pack(fill="x", pady=5)
         pad_entry.bind("<Return>", lambda e: self.quick_refresh_layout()) 
 
         ctk.CTkLabel(parent, text="Outer Grid Margin:").pack(anchor="w", pady=(6, 0))
-        margin_entry = ctk.CTkEntry(parent, textvariable=self.grid_margin_var)
+        margin_entry = _numeric_entry(parent, textvariable=self.grid_margin_var)
         margin_entry.pack(fill="x", pady=5)
         margin_entry.bind("<Return>", lambda _event: self.quick_refresh_layout())
 
@@ -1485,7 +1523,7 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
         ctk.CTkLabel(parent, text="Preview Quality (Fast):").pack(anchor="w", pady=(10,0))
         ctk.CTkSlider(parent, from_=10, to=100, variable=self.preview_quality_var, progress_color=Theme.ACCENT_BLUE).pack(fill="x")
         ctk.CTkLabel(parent, text='Cached frame width (0 = native; next preview):').pack(anchor='w', pady=(8, 0))
-        ctk.CTkEntry(parent, textvariable=self.cache_max_width_var).pack(fill='x', pady=3)
+        _numeric_entry(parent, textvariable=self.cache_max_width_var).pack(fill='x', pady=3)
         ctk.CTkLabel(parent, text="Output Quality (JPG):").pack(anchor="w", pady=(10,0))
         ctk.CTkSlider(parent, from_=10, to=100, variable=self.output_quality_var, progress_color=Theme.ACTION_GOLD).pack(fill="x")
         
@@ -2053,7 +2091,7 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
                 continue
             replacement = filedialog.askopenfilename(
                 title=f"Locate source video: {os.path.basename(original) or 'project source'}",
-                filetypes=[("Video files", "*.mp4 *.mov *.mkv *.avi *.wmv *.flv"), ("All files", "*.*")],
+                filetypes=[("Video files", DependencyManager.movieprint_maker_module.VIDEO_FILE_PATTERN), ("All files", "*.*")],
             )
             if not replacement:
                 raise ValueError("The source video referenced by this project could not be found.")
@@ -2620,7 +2658,8 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
     # --- ACTION HANDLERS ---
     def _start_queue_poller(self):
         try:
-            while True:
+            # Yield to input and Cancel during large runs of skipped files.
+            for _ in range(100):
                 msg_type, data = self.queue.get_nowait()
                 if msg_type == "log":
                     self.status_lbl.configure(text=data)
@@ -2663,13 +2702,12 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
                             self.quick_refresh_layout()
                 elif msg_type == "busy":
                     self._set_busy(bool(data))
-                self.update_idletasks()
         except queue.Empty: pass
         except Exception as error:
             logging.getLogger('gui_events').exception('Could not process GUI result')
             self.status_lbl.configure(text=f"Could not display result: {error}")
         if not getattr(self, '_closing', False):
-            self.after(100, self._start_queue_poller)
+            self.after(100 if self.queue.empty() else 1, self._start_queue_poller)
 
     def start_thumbnail_preview_generation(self):
         if self.is_busy:
@@ -2690,7 +2728,7 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
         if os.path.isdir(preview_target_path):
             self.status_lbl.configure(text="Scanning directory for preview...")
             # Use maker's discovery logic to find first valid video
-            valid_exts = ".mp4,.avi,.mov,.mkv,.flv,.wmv"
+            valid_exts = DependencyManager.movieprint_maker_module.DEFAULT_VIDEO_EXTENSIONS
             videos = DependencyManager.movieprint_maker_module.discover_video_files(
                 [preview_target_path], valid_exts, self.recursive_scan_var.get(), logging.getLogger("preview_scan"))
             if videos:
@@ -2708,6 +2746,7 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
         
         preview_settings = {
             'extraction_mode': self.extraction_mode_var.get(),
+            'avoid_blank_frames': self.avoid_blank_frames_var.get(),
             'layout_mode': self.layout_mode_var.get(),
             'shot_threshold': float(self.shot_threshold_var.get() or 27.0),
             'cols': int(self.num_columns_var.get()),
@@ -2824,6 +2863,14 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
             if config['cancel_event'].is_set():
                 self.queue.put(("preview_cancelled", None))
             elif success and meta:
+                if config.get('avoid_blank_frames'):
+                    DependencyManager.video_processing.avoid_blank_frames(
+                        video_path, meta, temp_dir, logger, start=config.get('start_time'),
+                        end=config.get('end_time'), hdr_tonemap=config['hdr_tonemap'],
+                        hdr_algorithm=config['hdr_algorithm'], cancel_event=config['cancel_event'])
+                    if config['cancel_event'].is_set():
+                        self.queue.put(("preview_cancelled", None))
+                        return
                 self._process_preview_thumbnails(meta, config, logger)
 
                 self.queue.put(("log", f"Generating {config['layout_mode']} layout..."))
@@ -2982,6 +3029,11 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
         success_count = len(successful_ops)
         failure_count = len(failed_ops)
         cancelled = bool(data.get("cancelled"))
+
+        if failed_ops and failed_ops[0].get("collision") and not successful_ops and not cancelled:
+            self.status_lbl.configure(text="Generation stopped: conflicting output names.")
+            self._show_batch_output_collision_error(failed_ops[0]["collision"])
+            return
 
         # Each output already contains its generation snapshot, not the live workspace.
         skipped = data.get('skipped_count', 0)
@@ -3147,20 +3199,7 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
             logging.getLogger("preview").warning(f"Error updating preview thumbnail: {e}")
 
     # --- FINAL GENERATION ---
-    def _find_batch_output_collisions(self, settings):
-        logger = logging.getLogger("batch_output_collision_check")
-        video_files = DependencyManager.movieprint_maker_module.discover_video_files(
-            settings.input_paths,
-            getattr(settings, 'video_extensions', ".mp4,.avi,.mov,.mkv,.flv,.wmv"),
-            getattr(settings, 'recursive_scan', False),
-            logger
-        )
-        if len(video_files) < 2:
-            return []
-        return DependencyManager.movieprint_maker_module.find_output_path_collisions(video_files, settings)
-
-    def _show_batch_output_collision_error(self, collisions):
-        first = collisions[0]
+    def _show_batch_output_collision_error(self, first):
         videos = "\n".join(f"- {path}" for path in first['videos'][:4])
         if len(first['videos']) > 4:
             videos += f"\n- plus {len(first['videos']) - 4} more"
@@ -3184,7 +3223,7 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
             if not self.batch_file_list:
                 messagebox.showerror("Input Error", "Batch queue is empty.")
                 return
-            final_input_list = self.batch_file_list
+            final_input_list = list(self.batch_file_list)
         else:
             final_input_list = self._current_source_paths()
             if not final_input_list:
@@ -3202,6 +3241,7 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
             settings.layout_mode = self.layout_mode_var.get()
             settings.timeline_minutes_per_row = float(self.timeline_minutes_per_row_var.get() or 0)
             settings.extraction_mode = self.extraction_mode_var.get()
+            settings.avoid_blank_frames = self.avoid_blank_frames_var.get()
             settings.shot_threshold = float(self.shot_threshold_var.get())
             settings.frame_info_show = self.frame_info_show_var.get()
             settings.detect_faces = self.detect_faces_var.get()
@@ -3290,7 +3330,6 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
             settings.output_image_width = int(self.output_width_var.get())
             settings.target_thumbnail_width = None
             settings.target_thumbnail_height = None
-            settings.video_extensions = ".mp4,.avi,.mov,.mkv,.flv,.wmv"
             settings.frame_info_timecode_or_frame = self.frame_info_timecode_or_frame_var.get()
             settings.frame_info_font_color = self.frame_info_font_color_var.get()
             settings.frame_info_bg_color = self.frame_info_bg_color_var.get()
@@ -3302,21 +3341,8 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
              messagebox.showerror("Error", str(e))
              return
 
-        try:
-            collisions = self._find_batch_output_collisions(settings)
-        except ValueError as error:
-            messagebox.showerror("Naming Error", str(error))
-            return
-        if collisions:
-            colliding = {video for group in collisions for video in group['videos']}
-            discovered = DependencyManager.movieprint_maker_module.discover_video_files(
-                settings.input_paths, settings.video_extensions, settings.recursive_scan,
-                logging.getLogger("batch_output_collision_check"))
-            if all(video in colliding for video in discovered):
-                self._show_batch_output_collision_error(collisions)
-                return
-        
-        self.status_lbl.configure(text="Generating...")
+        # The worker scans and checks collisions once, without blocking Tk.
+        self.status_lbl.configure(text="Scanning for videos...")
         self.progress_bar.configure(mode="determinate")
         self.active_cancel_event = threading.Event()
         self.active_job_kind = "generation"
@@ -3410,7 +3436,7 @@ class MoviePrintApp(ctk.CTk, TkinterDnD.DnDWrapper):
         if self.is_busy:
             return
         filepaths = filedialog.askopenfilenames(title="Add video to preview",
-            filetypes=[('Video files', '*.mp4 *.avi *.mov *.mkv *.flv *.wmv'), ('All files', '*.*')])
+            filetypes=[('Video files', DependencyManager.movieprint_maker_module.VIDEO_FILE_PATTERN), ('All files', '*.*')])
         if filepaths:
             self._add_preview_paths(filepaths)
 

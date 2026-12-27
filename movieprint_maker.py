@@ -27,6 +27,9 @@ except ImportError as e:
     print("Please ensure 'video_processing.py' and 'image_grid.py' are in the same directory.")
     exit(1)
 
+DEFAULT_VIDEO_EXTENSIONS = ".mp4,.avi,.mov,.mkv,.flv,.wmv,.m4v,.ts"
+VIDEO_FILE_PATTERN = " ".join("*" + ext for ext in DEFAULT_VIDEO_EXTENSIONS.split(","))
+
 # --- Helpers ---
 
 
@@ -58,35 +61,62 @@ def parse_time_to_seconds(time_str):
         return float(h * 3600 + m * 60 + s)
     return None
 
-def discover_video_files(input_sources, valid_extensions_str, recursive_scan, logger):
-    """Scans input paths (files or directories) for valid video files."""
-    video_files_found = set()
-    valid_extensions = [ext.strip().lower() for ext in valid_extensions_str.split(',')]
-    
-    for source_path in input_sources:
-        abs_source_path = os.path.abspath(source_path)
-        if not os.path.exists(abs_source_path):
-            logger.warning(f"Input path not found: {abs_source_path}. Skipping.")
-            continue
-            
-        if os.path.isfile(abs_source_path):
-            _, file_ext = os.path.splitext(abs_source_path)
-            if file_ext.lower() in valid_extensions: 
-                video_files_found.add(abs_source_path)
-            else: 
-                logger.warning(f"File '{abs_source_path}' lacks recognized video extension. Skipping.")
-                
-        elif os.path.isdir(abs_source_path):
-            logger.info(f"Scanning directory: {abs_source_path}{' (recursively)' if recursive_scan else ''}...")
-            scan_pattern = os.path.join(abs_source_path, "**", "*") if recursive_scan else os.path.join(abs_source_path, "*")
-            
-            for item_path in glob.glob(scan_pattern, recursive=recursive_scan):
-                if os.path.isfile(item_path):
-                    _, file_ext = os.path.splitext(item_path)
-                    if file_ext.lower() in valid_extensions: 
-                        video_files_found.add(item_path)
+def discover_video_files(input_sources, valid_extensions_str, recursive_scan, logger,
+                         *, cancel_event=None, failures=None):
+    """Walk literal paths once, including overlapping roots and bracketed titles."""
+    extensions = {'.' + ext.strip().lower().lstrip('.')
+                  for ext in valid_extensions_str.split(',') if ext.strip().strip('.')}
+    videos = {}
+    visited = set()
+    pending = []
 
-    return sorted(list(video_files_found))
+    def report(path, error):
+        logger.warning("Cannot scan %s: %s", path, error)
+        if failures is not None:
+            failures.append({'video': path, 'reason': f"Cannot scan input: {error}"})
+
+    def add_video(path):
+        if os.path.splitext(path)[1].lower() in extensions:
+            videos.setdefault(os.path.normcase(path), path)
+
+    for source in input_sources:
+        if cancel_event and cancel_event.is_set():
+            return []
+        path = os.path.abspath(source)
+        if os.path.isfile(path):
+            add_video(path)
+        else:
+            pending.append(path)
+
+    while pending:
+        if cancel_event and cancel_event.is_set():
+            return []
+        folder = pending.pop()
+        try:
+            # Directory identities also stop cycles through Windows junctions.
+            info = os.stat(folder)
+            key = (info.st_dev, info.st_ino) if info.st_ino else os.path.normcase(os.path.realpath(folder))
+            if key in visited:
+                continue
+            visited.add(key)
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if cancel_event and cancel_event.is_set():
+                        return []
+                    if entry.name.startswith('.'):
+                        continue  # Preserve the previous wildcard scan's hidden-file behaviour.
+                    try:
+                        if recursive_scan and entry.is_dir():
+                            pending.append(entry.path)
+                        elif os.path.splitext(entry.name)[1].lower() in extensions and entry.is_file():
+                            add_video(entry.path)
+                    except OSError as error:
+                        report(entry.path, error)
+        except OSError as error:
+            report(folder, error)
+
+    return sorted(videos.values())
+
 
 def get_effective_output_filename(video_path, settings):
     """Builds the output filename that will be used for a discovered video."""
@@ -153,6 +183,8 @@ def find_output_path_collisions(video_files, settings):
     """Finds batch entries that would write to the same output path."""
     outputs_by_key = {}
     for video_path in video_files:
+        if _is_cancelled(settings):
+            return []
         output_path = get_target_output_path(video_path, settings)
         # Existing primary outputs are skipped before any image or frame export.
         # They cannot collide with another writer in this batch.
@@ -560,7 +592,10 @@ def _generate_movieprint(metadata_list, settings, output_path, logger):
             'target_row_height': settings.target_row_height
         })
 
-    success, layout_data = image_grid.create_image_grid(**grid_params)
+    try:
+        success, layout_data = image_grid.create_image_grid(raise_access_errors=True, **grid_params)
+    except PermissionError as error:
+        return False, None, str(error)
     if not success: return False, None, "Image generation failed."
 
     logger.info(f"  MoviePrint successfully saved to {output_path}")
@@ -803,6 +838,14 @@ def process_single_video(video_file_path, settings, effective_output_filename, l
         # 5. Processing
         metadata_list, process_warnings = _apply_exclusions(metadata_list, settings, logger)
         metadata_list = _limit_frames_for_grid(metadata_list, settings, temp_dir, cleanup_temp, logger)
+        if getattr(settings, 'avoid_blank_frames', False) and getattr(settings, 'manual_timestamps', None) is None:
+            cancel = getattr(settings, 'cancel_event', None)
+            video_processing.avoid_blank_frames(
+                video_file_path, metadata_list, temp_dir, logger, start=start_sec, end=end_sec,
+                fast_preview=fast_preview, hdr_tonemap=getattr(settings, 'hdr_tonemap', False),
+                hdr_algorithm=getattr(settings, 'hdr_algorithm', 'hable'), cancel_event=cancel)
+            if cancel is not None and cancel.is_set():
+                return False, "Generation cancelled."
         metadata_list = _process_thumbnails(metadata_list, settings, logger)
 
         # 6. Generation / Export
@@ -872,20 +915,24 @@ def execute_movieprint_generation(settings, logger, progress_callback=None, fast
     _ensure_cv2_available(logger)
     logger.info("Starting PyMoviePrint generation process...")
 
-    # 1. Discover Files (Recursive support via settings)
-    video_files_to_process = discover_video_files(
-        settings.input_paths,
-        getattr(settings, 'video_extensions', ".mp4,.avi,.mov,.mkv,.flv,.wmv"),
-        getattr(settings, 'recursive_scan', False),
-        logger
-    )
-
-    if not video_files_to_process:
-        logger.warning("No video files found to process.")
-        return [], []
-
+    settings.skipped_count = 0
+    settings.cancelled = False
     successful_ops = []
     failed_ops = []
+    logger.info("Scanning for videos...")
+    video_files_to_process = discover_video_files(
+        settings.input_paths,
+        getattr(settings, 'video_extensions', DEFAULT_VIDEO_EXTENSIONS),
+        getattr(settings, 'recursive_scan', False),
+        logger, cancel_event=getattr(settings, 'cancel_event', None), failures=failed_ops
+    )
+    if _is_cancelled(settings):
+        settings.cancelled = True
+        return [], failed_ops
+    if not video_files_to_process:
+        logger.warning("No video files found to process.")
+        return [], failed_ops
+
     total_videos = len(video_files_to_process)
 
     # Mode for overwriting
@@ -897,7 +944,7 @@ def execute_movieprint_generation(settings, logger, progress_callback=None, fast
         collision_groups = find_output_path_collisions(video_files_to_process, settings)
     except ValueError as error:
         logger.error("Invalid output naming configuration: %s", error)
-        return [], [
+        return [], failed_ops + [
             {'video': video_path, 'reason': str(error)}
             for video_path in video_files_to_process
         ]
@@ -918,6 +965,10 @@ def execute_movieprint_generation(settings, logger, progress_callback=None, fast
                 "or select one video for this output."
             ),
         })
+
+    if len(colliding_videos) == total_videos and len(failed_ops) == total_videos:
+        failed_ops[0]['collision'] = collision_groups[0]
+        return [], failed_ops
 
     for i, video_path in enumerate(video_files_to_process):
         if _is_cancelled(settings):
@@ -952,7 +1003,8 @@ def execute_movieprint_generation(settings, logger, progress_callback=None, fast
 
     if _is_cancelled(settings):
         settings.cancelled = True
-    if progress_callback: progress_callback(total_videos, total_videos, "Batch completed")
+    elif progress_callback:
+        progress_callback(total_videos, total_videos, "Batch completed")
     return successful_ops, failed_ops
 
 def main():
@@ -973,7 +1025,7 @@ def main():
 
     # Batch
     batch_grp = parser.add_argument_group("Batch Processing")
-    batch_grp.add_argument("--video_extensions", type=str, default=".mp4,.avi,.mov,.mkv,.flv,.wmv")
+    batch_grp.add_argument("--video_extensions", type=str, default=DEFAULT_VIDEO_EXTENSIONS)
     batch_grp.add_argument("--recursive_scan", action="store_true", help="Recursively scan directories.")
 
     # Time
@@ -984,6 +1036,7 @@ def main():
     # Extraction
     ext_grp = parser.add_argument_group("Extraction")
     ext_grp.add_argument("--extraction_mode", type=str, default="interval", choices=["interval", "shot"])
+    ext_grp.add_argument("--avoid_blank_frames", action="store_true", help="Retry blank automatic captures nearby.")
     ext_grp.add_argument("--interval_seconds", type=float)
     ext_grp.add_argument("--interval_frames", type=int)
     ext_grp.add_argument("--shot_threshold", type=float, default=27.0)
@@ -1053,7 +1106,7 @@ def main():
     # Validation
     if (
         args.layout_mode == "grid"
-        and args.fit_to_output_params
+        and (args.fit_to_output_params or args.extraction_mode == "interval")
         and args.rows is None
         and args.interval_seconds is None
         and args.interval_frames is None
@@ -1079,10 +1132,11 @@ def main():
     )
 
     logger.info("\n--- Processing Summary ---")
-    if successful_ops: logger.info(f"Success: {len(successful_ops)}")
+    logger.info("Success: %d | Skipped: %d | Failed: %d", len(successful_ops),
+                getattr(args, "skipped_count", 0), len(failed_ops))
     if failed_ops:
-        logger.info(f"Failed: {len(failed_ops)}")
-        for f in failed_ops: logger.info(f" - {f['video']}: {f['reason']}")
+        for failure in failed_ops:
+            logger.info(" - %s: %s", failure["video"], failure["reason"])
 
     return 1 if failed_ops else 0
 

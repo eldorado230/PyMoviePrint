@@ -80,13 +80,15 @@ var
   Index: Integer;
   Key, Command, Previous: String;
 begin
-  SetArrayLength(Extensions, 6);
+  SetArrayLength(Extensions, 8);
   Extensions[0] := '.mp4';
   Extensions[1] := '.avi';
   Extensions[2] := '.mov';
   Extensions[3] := '.mkv';
   Extensions[4] := '.flv';
   Extensions[5] := '.wmv';
+  Extensions[6] := '.m4v';
+  Extensions[7] := '.ts';
   Command := '"' + ExpandConstant('{app}\PyMoviePrint.exe') + '" --preview "%1"';
   for Index := 0 to GetArrayLength(Extensions) - 1 do
   begin

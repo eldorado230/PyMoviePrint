@@ -30,7 +30,7 @@ from winrt.windows.storage import FileAccessMode, StorageFile
 
 UNINSTALL_KEY = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\{139498E8-C648-4E75-839A-2B924CD6DC1C}_is1'
 VERB = 'PyMoviePrint.ContactSheet'
-EXTENSIONS = ('.mp4', '.avi', '.mov', '.mkv', '.flv', '.wmv')
+EXTENSIONS = ('.mp4', '.avi', '.mov', '.mkv', '.flv', '.m4v', '.ts', '.wmv')
 
 
 def wait_for(check, label, seconds=35):

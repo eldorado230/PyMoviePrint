@@ -1,8 +1,8 @@
 # Windows installer
 
-The final Windows installer for PyMoviePrint v1.2.0 is revision `1.2.0.4`.
+The final Windows installer for PyMoviePrint v1.2.1 is revision `1.2.1.3`.
 
-PyMoviePrint v1.2.0 targets Windows 10 and 11 x64. It installs per user to `%LOCALAPPDATA%\Programs\PyMoviePrint` and stores settings and logs in `%LOCALAPPDATA%\PyMoviePrint`. On first launch it copies valid settings from `%LOCALAPPDATA%\PyMoviePrintPrototype` if no official settings file exists. The prototype installation and its settings remain available. Uninstall preserves settings and user projects.
+PyMoviePrint v1.2.1 targets Windows 10 and 11 x64. It installs per user to `%LOCALAPPDATA%\Programs\PyMoviePrint` and stores settings and logs in `%LOCALAPPDATA%\PyMoviePrint`. On first launch it copies valid settings from `%LOCALAPPDATA%\PyMoviePrintPrototype` if no official settings file exists. The prototype installation and its settings remain available. Uninstall preserves settings and user projects.
 
 ## Build
 

@@ -25,6 +25,7 @@ class ProjectSettings:
     include_individual_frames: bool = False
 
     extraction_mode: str = "interval"
+    avoid_blank_frames: bool = False
     interval_seconds: float = 5.0
     interval_frames: Optional[int] = None
     shot_threshold: float = 27.0

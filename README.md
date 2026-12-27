@@ -6,7 +6,7 @@ It ships with both:
 - a desktop GUI (`movieprint_gui.py`) for interactive workflows, and
 - a CLI (`movieprint_maker.py`) for repeatable automation and batch jobs.
 
-Current development version: **1.2.0**.
+Current development version: **1.2.1**.
 
 ---
 
@@ -82,6 +82,8 @@ python -c "import cv2, PIL, customtkinter; print('deps ok')"
 
 ### GUI
 
+On Windows, launch the source version with `run.bat`. It prefers the project virtual environment and checks imports before installing missing dependencies. Use `run.bat --check` to verify imports and FFmpeg tools without installing anything or opening the GUI.
+
 ```bash
 python movieprint_gui.py
 ```
@@ -122,7 +124,7 @@ python movieprint_maker.py hdr_source.mkv ./out \
   --fit_to_output_params --output_width 1920 --output_height 1080 \
   --hdr_tonemap --hdr_algorithm hable
 
-# Recursive batch with skip-existing policy
+# Recursive batch, five rows by default. Keep existing outputs.
 python movieprint_maker.py ./dailies ./out --recursive_scan --overwrite_mode skip
 ```
 

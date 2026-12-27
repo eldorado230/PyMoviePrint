@@ -147,5 +147,4 @@ def sheet_export_settings(sheet, destination, index):
                  'exclude_shots', 'max_output_filesize_kb', 'target_thumbnail_width', 'target_thumbnail_height'):
         setattr(settings, name, None)
     settings.output_image_width = settings.output_width
-    settings.video_extensions = '.mp4,.avi,.mov,.mkv,.flv,.wmv'
     return settings

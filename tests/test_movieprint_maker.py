@@ -66,6 +66,93 @@ class MoviePrintMakerTests(unittest.TestCase):
 
             self.assertEqual(discovered, [video])
 
+    def test_recursive_defaults_include_m4v_and_ts_and_respect_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            season = Path(tmp) / "Season 01"
+            season.mkdir()
+            for name in ("a.M4V", "b.ts", "c.MKV", "d.txt"):
+                (season / name).touch()
+            settings = SimpleNamespace(input_paths=[tmp], recursive_scan=True)
+            with mock.patch.object(movieprint_maker, "process_single_video", return_value=(True, "out.jpg")):
+                good, bad = movieprint_maker.execute_movieprint_generation(settings, self.logger)
+                self.assertFalse(bad)
+                self.assertEqual([Path(item["video"]).name for item in good], ["a.M4V", "b.ts", "c.MKV"])
+                settings.video_extensions = ".mkv"
+                good, bad = movieprint_maker.execute_movieprint_generation(settings, self.logger)
+                self.assertFalse(bad)
+                self.assertEqual([Path(item["video"]).name for item in good], ["c.MKV"])
+
+    def test_recursive_cli_defaults_and_skip_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            season = Path(tmp) / "Series [2021]" / "Season 01"
+            season.mkdir(parents=True)
+            (season / "episode.MKV").touch()
+            (season / "ignored.mp4").touch()
+            args = ["movieprint_maker.py", tmp, tmp, "--recursive_scan",
+                    "--overwrite_mode", "skip", "--video_extensions", "mkv, .TS"]
+            (Path(tmp) / "episode_movieprint.jpg").write_bytes(b"existing")
+            with mock.patch.object(sys, "argv", args), mock.patch.object(
+                movieprint_maker, "process_single_video"
+            ) as process, self.assertLogs(movieprint_maker.__name__, level="INFO") as log:
+                self.assertEqual(movieprint_maker.main(), 0)
+                process.assert_not_called()
+                self.assertIn("Success: 0 | Skipped: 1 | Failed: 0", log.output[-1])
+
+    def test_scan_literal_root_and_overlapping_season_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Series [tmdb-123]"
+            season = root / "Season 01"
+            season.mkdir(parents=True)
+            clip = season / "episode [HD].MKV"
+            clip.touch()
+            (root / "trailer.mp4").touch()
+            with mock.patch.object(os, "scandir", wraps=os.scandir) as scan:
+                found = movieprint_maker.discover_video_files(
+                    [root, season, clip], ".mkv,.mp4", True, self.logger)
+                self.assertEqual(scan.call_count, 2)
+            self.assertEqual(found, sorted([str(clip), str(root / "trailer.mp4")]))
+            self.assertEqual(movieprint_maker.discover_video_files(
+                [root], ".mp4", False, self.logger), [str(root / "trailer.mp4")])
+
+    def test_cancel_during_discovery_never_processes_partial_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "clip.mp4").touch()
+            stop = threading.Event()
+            settings = SimpleNamespace(input_paths=[tmp], cancel_event=stop)
+            scan = os.scandir
+
+            def cancel(folder):
+                stop.set()
+                return scan(folder)
+
+            with mock.patch.object(os, "scandir", side_effect=cancel), \
+                 mock.patch.object(movieprint_maker, "process_single_video") as process:
+                self.assertEqual(movieprint_maker.execute_movieprint_generation(
+                    settings, self.logger), ([], []))
+            self.assertTrue(settings.cancelled)
+            process.assert_not_called()
+
+    def test_unreadable_folder_reported_and_siblings_processed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "blocked"
+            folder.mkdir()
+            clip = Path(tmp) / "episode.mp4"
+            clip.touch()
+            settings = SimpleNamespace(input_paths=[tmp], recursive_scan=True)
+            scan = os.scandir
+
+            def restricted(path):
+                if path == str(folder):
+                    raise PermissionError("denied")
+                return scan(path)
+
+            with mock.patch.object(os, "scandir", side_effect=restricted), \
+                 mock.patch.object(movieprint_maker, "process_single_video", return_value=(True, "out.jpg")):
+                good, bad = movieprint_maker.execute_movieprint_generation(settings, self.logger)
+            self.assertEqual([item["video"] for item in good], [str(clip)])
+            self.assertEqual([item["video"] for item in bad], [str(folder)])
+            self.assertIn("denied", bad[0]["reason"])
+
     def test_fixed_name_batch_allows_unique_source_folders(self):
         with tempfile.TemporaryDirectory() as tmp:
             first_dir = os.path.join(tmp, "Movie One")

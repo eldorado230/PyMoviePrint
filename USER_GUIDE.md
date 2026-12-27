@@ -171,7 +171,7 @@ python movieprint_maker.py hdr_input.mkv ./output \
 
 ## 5.2 Batch Controls
 
-- `--video_extensions`: recognized extensions list.
+- `--video_extensions`: comma-separated extensions, with or without dots (for example, `mkv,mp4,m4v,ts`).
 - `--recursive_scan`: recurse into subfolders.
 
 ## 5.3 Time Segment
@@ -200,7 +200,7 @@ python movieprint_maker.py hdr_input.mkv ./output \
 - `--output_width`
 - `--output_height`
 
-When fixed grid output is requested without `--rows` or an interval, PyMoviePrint uses five rows so the documented wallpaper workflow works without extra sampling arguments.
+When interval mode uses a grid without `--rows` or an interval, PyMoviePrint uses five rows so the documented wallpaper workflow works without extra sampling arguments.
 
 ## 5.6 Styling & Output
 

@@ -4,6 +4,8 @@ import shutil
 import subprocess
 import sys
 import threading
+from unittest.mock import patch
+from PIL import Image
 from pathlib import Path
 
 import pytest
@@ -288,3 +290,58 @@ def _check_studio_layout_inspector_modes_and_theme(app):
         assert app.preview_btn.cget('state') == 'normal'
     finally:
         gui.Theme.apply_preset(original_theme)
+
+
+def test_blank_detection_preserves_dark_detail(tmp_path):
+    path = tmp_path / 'frame.jpg'
+    for level in (0, 16):
+        frame = Image.new('L', (320, 180), level)
+        frame.save(path)
+        assert vp.is_blank_frame(path)
+    frame.paste(55, (100, 50, 155, 130))
+    frame.save(path)
+    assert not vp.is_blank_frame(path)
+    assert not ProjectSettings().avoid_blank_frames
+    assert ProjectSettings.from_dict({'avoid_blank_frames': True}).avoid_blank_frames
+
+
+def test_retries_stay_inside_scene_and_keep_original_when_exhausted(tmp_path):
+    path = tmp_path / 'black.png'
+    Image.new('L', (80, 60)).save(path)
+    original = path.read_bytes()
+    frame = dict(timestamp_sec=5, frame_path=str(path), scene_start_sec=4.8, scene_end_sec=6)
+    with patch.object(vp, 'VideoExtractor') as cls:
+        extractor = cls.return_value.__enter__.return_value
+        extractor.properties = (25, 10, 250)
+        retry = extractor.extract_timestamps_optimized
+        retry.return_value = []
+        vp.avoid_blank_frames('clip', [frame], tmp_path, logging.getLogger(), start=4, end=5.4)
+        times = [call.args[0][0] for call in retry.call_args_list]
+        assert 0 < len(times) <= 10
+        assert all(4.8 <= t < 5.4 and t != 5 for t in times)
+        assert path.read_bytes() == original and frame['timestamp_sec'] == 5
+        cancelled = threading.Event()
+        cancelled.set()
+        retry.reset_mock()
+        vp.avoid_blank_frames('clip', [frame], tmp_path, logging.getLogger(), cancel_event=cancelled)
+        retry.assert_not_called()
+
+
+def test_real_capture_replaces_only_blank_and_updates_time(tmp_path):
+    if not shutil.which(vp.FFMPEG_BIN):
+        pytest.skip('FFmpeg unavailable')
+    clip = tmp_path / 'fade.mp4'
+    subprocess.run([vp.FFMPEG_BIN, '-v', 'error', '-f', 'lavfi', '-i',
+                    "testsrc2=s=160x90:r=25:d=4,drawbox=color=black:t=fill:enable='between(t,1.8,2.2)'",
+                    '-c:v', 'mpeg4', str(clip)], check=True, timeout=20)
+    log = logging.getLogger('blank-frame')
+    ok, frames = vp.extract_frames_from_timestamps(str(clip), [1, 2, 3], str(tmp_path), log)
+    assert ok and vp.is_blank_frame(frames[1]['frame_path'])
+    original = [item.copy() for item in frames]
+    frames[1]['boundary_score'] = 33
+    vp.avoid_blank_frames(str(clip), frames, tmp_path, log)
+    assert frames[::2] == original[::2]
+    assert frames[1]['boundary_score'] == 33
+    assert 1 < frames[1]['timestamp_sec'] < 3
+    assert frames[1]['frame_number'] != original[1]['frame_number']
+    assert not any(vp.is_blank_frame(item['frame_path']) for item in frames)

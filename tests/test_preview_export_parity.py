@@ -133,3 +133,21 @@ def test_gui_snapshot_keeps_edit_state_but_not_preview_frame_path():
     assert snapshot == [{"id": "thumb-a", "timestamp_sec": 3.5, "transform": {"rotation": 90}}]
     snapshot[0]["transform"]["rotation"] = 180
     assert source[0]["transform"]["rotation"] == 90
+
+
+def test_fixed_grid_uses_requested_tile_shape_for_mixed_display_ratios(tmp_path):
+    source = tmp_path / "frame.png"
+    Image.new("RGB", (320, 180), "blue").save(source)
+    frames = [dict(frame_path=str(source), aspect_ratio=ratio) for ratio in (2, 4/3, 16/9) * 3]
+    settings = _base_render_settings(rows=3, columns=3, thumbnail_aspect_ratio="16:9",
+                                     fit_to_output_params=True, grid_margin=50, padding=50)
+    dest = tmp_path / "sheet.jpg"
+    ok, layout, error = movieprint_maker._generate_movieprint(
+        frames, settings, str(dest), logging.getLogger("grid"))
+    assert ok, error
+    with Image.open(dest) as image:
+        assert image.size == (1920, 1080)
+    assert len(layout) == 9
+    assert {(cell["width"], cell["height"]) for cell in layout} == {(521, 293)}
+    assert {(cell["x"], cell["y"]) for cell in layout} == {
+        (x, y) for x in (76, 699, 1322) for y in (50, 393, 736)}

@@ -20,7 +20,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import List, Dict, Any, Optional, Tuple, Union
-from PIL import Image
+from PIL import Image, ImageStat
 
 # --- Optional Dependency Handling ---
 try:
@@ -384,7 +384,8 @@ class VideoExtractor:
             )
 
     def extract_timestamps_optimized(self, timestamps: List[float], output_folder: str, ext: str = "jpg",
-                                      fast_preview: bool = False, hdr_tonemap: bool = False, hdr_algorithm: str = 'hable', cancel_event=None) -> List[Dict[str, Any]]:
+                                      fast_preview: bool = False, hdr_tonemap: bool = False, hdr_algorithm: str = 'hable',
+                                      cancel_event=None, *, recover_tail=True) -> List[Dict[str, Any]]:
         """
         Extracts frames using FFmpeg Seeking (-ss).
         Handles BOTH SDR and HDR content.
@@ -515,7 +516,7 @@ class VideoExtractor:
 
         results = [item for item, _ in attempts]
         missing = [(i, timestamps[i]) for i, (_, empty_seek) in enumerate(attempts) if empty_seek]
-        if missing and not cancelled():
+        if missing and recover_tail and not cancelled():
             # Average FPS can't locate EOF on VFR sources. Recover the actual
             # last decoded image once, then fill only requests past its PTS.
             with tempfile.TemporaryDirectory(dir=output_folder) as tail_dir:
@@ -769,6 +770,89 @@ class VideoExtractor:
                 self.logger.warning(f"Could not finalize extracted frame '{file_path}': {e}")
 
         return results
+
+def is_blank_frame(path):
+    """Detect nearly uniform black (including limited-range black), not dark scenes."""
+    with Image.open(path) as image:
+        image.draft('L', (320, 180))
+        gray = image.convert('L')
+        gray.thumbnail((320, 180))
+        w, h = gray.size
+        # Ignore borders, but require little variation across the picture.
+        center = gray.crop((w // 10, h // 10, w - w // 10, h - h // 10))
+        stats = ImageStat.Stat(center)
+        return stats.mean[0] <= 24 and stats.stddev[0] <= 2.5
+
+
+def _nearby_times(timestamp, lower, upper, fps):
+    """Search both directions, scaling the step down for short clips."""
+    if not math.isfinite(upper):
+        upper = timestamp + 31
+    frame = 1 / max(fps, 1)
+    step = max(frame, min(2.0, (upper - lower) / 20))
+    seen = {round(timestamp / frame)}
+    for distance in (step, step * 3, step * 7.5, step * 15,
+                     (upper - lower) * .4):
+        for sign in (1, -1):
+            candidate = timestamp + sign * distance
+            number = round(candidate / frame)
+            if lower <= candidate < upper and number not in seen:
+                seen.add(number)
+                yield candidate
+
+
+def avoid_blank_frames(video_path, frames, output_folder, logger, *,
+                       start=None, end=None, fast_preview=False, hdr_tonemap=False,
+                       hdr_algorithm='hable', cancel_event=None):
+    """Replace only blank automatic captures, preserving shot data and frame order."""
+    def cancelled():
+        return cancel_event is not None and cancel_event.is_set()
+
+    blanks = []
+    for index, item in enumerate(frames):
+        if cancelled():
+            return
+        if is_blank_frame(item['frame_path']):
+            blanks.append(index)
+    if not blanks:
+        return
+
+    with VideoExtractor(video_path, logger) as extractor, tempfile.TemporaryDirectory(dir=output_folder) as scratch:
+        fps, duration, _ = extractor.properties
+        tone_map = hdr_tonemap or extractor.detect_hdr()
+        for index in blanks:
+            if cancelled():
+                return
+            item = frames[index]
+            timestamp = item['timestamp_sec']
+            lower = max(start or 0, item.get('scene_start_sec', 0))
+            upper = min(end if end is not None else math.inf, item.get('scene_end_sec', math.inf))
+            if duration > 0:
+                upper = min(upper, duration)
+            if index:
+                lower = max(lower, frames[index - 1]['timestamp_sec'] + 1 / max(fps, 1))
+            if index + 1 < len(frames):
+                upper = min(upper, frames[index + 1]['timestamp_sec'])
+            path = Path(item['frame_path'])
+            for candidate in _nearby_times(timestamp, lower, upper, fps):
+                if cancelled():
+                    return
+                found = extractor.extract_timestamps_optimized(
+                    [candidate], scratch, path.suffix[1:], fast_preview, tone_map,
+                    hdr_algorithm, cancel_event, recover_tail=False)
+                if cancelled():
+                    return
+                if not found or is_blank_frame(found[0]['frame_path']):
+                    continue
+                replacement = found[0]
+                os.replace(replacement['frame_path'], path)
+                item.pop('decoded_timestamp_sec', None)
+                item.update(replacement, frame_path=str(path))
+                logger.info("Replaced blank frame at %.3fs with %.3fs.", timestamp, candidate)
+                break
+            else:
+                logger.warning("No suitable nearby image for blank frame at %.3fs. Keeping original.", timestamp)
+
 
 # Legacy Wrappers
 def detect_content_range(video_path, logger, cancel_event=None):
