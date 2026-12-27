@@ -158,3 +158,22 @@ def test_outside_scene_recovery_fails_shot_preview_and_manual_export(tmp_path, m
         manual_thumbnail_metadata=[{'timestamp_sec': 0.9, 'scene_start_sec': 0.8, 'scene_end_sec': 1.0}],
     )
     assert maker._extract_frames(source, str(tmp_path / 'export'), settings, None, None, LOG) == (False, [])
+
+
+def test_single_frame_retries_on_cpu_when_cuda_is_unavailable(tmp_path, monkeypatch):
+    clip = make_clip(tmp_path, 10)
+    monkeypatch.setenv('PYMOVIEPRINT_TIMESTAMP_GPU', 'on')
+    monkeypatch.setattr(vp.VideoUtils, 'check_ffmpeg_gpu', staticmethod(lambda logger: True))
+    run = vp.VideoUtils.run_ffmpeg_command
+    calls = []
+
+    def simulate_missing_driver(cmd, logger, **kwargs):
+        calls.append(cmd)
+        if '-hwaccel' in cmd:
+            return False
+        return run(cmd, logger, **kwargs)
+
+    monkeypatch.setattr(vp.VideoUtils, 'run_ffmpeg_command', staticmethod(simulate_missing_driver))
+    ok, frames = vp.extract_frames_from_timestamps(clip, [0.5], str(tmp_path), LOG)
+    assert ok and len(frames) == 1 and Path(frames[0]['frame_path']).is_file()
+    assert len(calls) == 2 and 'cuda' in calls[0] and '-hwaccel' not in calls[1]

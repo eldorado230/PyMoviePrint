@@ -36,7 +36,7 @@ jobs:
 
       - name: Install FFmpeg on Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb xauth
 
       - name: Install FFmpeg on Windows
         if: runner.os == 'Windows'
@@ -51,7 +51,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest
 
+      - name: Run tests with a virtual desktop
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -m pytest -q -ra --junitxml=pytest-results.xml
+
       - name: Run tests
+        if: runner.os != 'Linux'
         run: python -m pytest -q -ra --junitxml=pytest-results.xml
 
       - name: Retain pytest failure details

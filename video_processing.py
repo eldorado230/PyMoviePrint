@@ -484,7 +484,14 @@ class VideoExtractor:
 
             try:
                 if not VideoUtils.run_ffmpeg_command(cmd, self.logger, cancel_event=cancel_event):
-                    return None, False
+                    if not use_gpu or cancelled():
+                        return None, False
+                    # FFmpeg can list CUDA even when the host has no usable driver.
+                    self.logger.warning("CUDA frame extraction failed. Retrying on CPU.")
+                    Path(decoded_path).unlink(missing_ok=True)
+                    cpu_cmd = cmd[:2] + cmd[4:]  # omit the -hwaccel cuda pair
+                    if not VideoUtils.run_ffmpeg_command(cpu_cmd, self.logger, cancel_event=cancel_event):
+                        return None, False
                 if not os.path.isfile(decoded_path):
                     return None, True
                 if webp:
